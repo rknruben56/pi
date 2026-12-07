@@ -1,0 +1,81 @@
+- name: Set up Pi-hole, Unbound, Home Assistant and voice
+  hosts: pi
+  become: true
+  vars:
+    docker_dir: "/home/{{ ansible_user }}/docker"
+
+  tasks:
+    - name: Update the system
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: full
+        cache_valid_time: 3600
+
+    - name: Install Unbound
+      ansible.builtin.apt:
+        name: unbound
+        state: present
+
+    - name: Install Unbound config
+      ansible.builtin.copy:
+        src: files/unbound/pi-hole.conf
+        dest: /etc/unbound/unbound.conf.d/pi-hole.conf
+        mode: "0644"
+      notify: Restart unbound
+
+    - name: Install Docker (official script)
+      ansible.builtin.shell: curl -fsSL https://get.docker.com | sh
+      args:
+        creates: /usr/bin/docker
+
+    - name: Let the user run Docker
+      ansible.builtin.user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: true
+
+    - name: Create container folders
+      ansible.builtin.file:
+        path: "{{ docker_dir }}/{{ item }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+      loop: ["", "homeassistant", "pihole", "dnsmasq.d", "stp", "piper"]
+
+    - name: Seed Pi-hole config (first run only)
+      ansible.builtin.copy:
+        src: files/pihole/
+        dest: "{{ docker_dir }}/pihole/"
+        force: false
+
+    - name: Create .env placeholder (first run only)
+      ansible.builtin.copy:
+        content: "HA_TOKEN=\n"
+        dest: "{{ docker_dir }}/.env"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"
+        force: false
+
+    - name: Install compose file
+      ansible.builtin.copy:
+        src: files/docker-compose.yml
+        dest: "{{ docker_dir }}/docker-compose.yml"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+
+    - name: Make sure Unbound is running before Pi-hole starts
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start the containers
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: "{{ docker_dir }}"
+      changed_when: false
+
+  handlers:
+    - name: Restart unbound
+      ansible.builtin.service:
+        name: unbound
+        state: restarted
+        enabled: true

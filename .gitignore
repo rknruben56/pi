@@ -1,0 +1,4 @@
+files/pihole/
+.env
+*.tar.gz
+pi-backup*
