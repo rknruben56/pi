@@ -25,3 +25,4 @@ ansible-playbook -i inventory.ini playbook.yml                   # real run
 - [Unbound](https://nlnetlabs.nl/projects/unbound/about/)
 - [Pi-hole](https://pi-hole.net)
 - [Home Assistant](https://www.home-assistant.io)
+- [Tailscale](https://tailscale.com)
