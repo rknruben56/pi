@@ -1,21 +1,24 @@
-- name: Set up Pi-hole, Unbound, Home Assistant and voice
+- name: Set up Pi-hole, Unbound, Home Assistant, Tailscale and security
   hosts: pi
   become: true
   vars:
     docker_dir: "/home/{{ ansible_user }}/docker"
+    lan_subnet: "192.168.0.0/24"
 
   tasks:
+    # ---------- Packages ----------
     - name: Update the system
       ansible.builtin.apt:
         update_cache: true
         upgrade: full
         cache_valid_time: 3600
 
-    - name: Install Unbound
+    - name: Install Unbound, firewall and automatic updates
       ansible.builtin.apt:
-        name: unbound
+        name: [unbound, ufw, unattended-upgrades]
         state: present
 
+    # ---------- Unbound ----------
     - name: Install Unbound config
       ansible.builtin.copy:
         src: files/unbound/pi-hole.conf
@@ -23,6 +26,7 @@
         mode: "0644"
       notify: Restart unbound
 
+    # ---------- Docker ----------
     - name: Install Docker (official script)
       ansible.builtin.shell: curl -fsSL https://get.docker.com | sh
       args:
@@ -73,9 +77,131 @@
         chdir: "{{ docker_dir }}"
       changed_when: false
 
+    # ---------- Tailscale (browser login, no auth key) ----------
+    - name: Install Tailscale (official script)
+      ansible.builtin.shell: curl -fsSL https://tailscale.com/install.sh | sh
+      args:
+        creates: /usr/bin/tailscale
+
+    - name: Enable IP forwarding for the exit node
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-tailscale.conf
+        content: |
+          net.ipv4.ip_forward = 1
+          net.ipv6.conf.all.forwarding = 1
+        mode: "0644"
+      notify: Reload sysctl
+
+    - name: Check whether Tailscale is already logged in
+      ansible.builtin.shell: |
+        tailscale status --json | grep -q '"BackendState": "Running"'
+      register: ts_check
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: Start the Tailscale login in the background
+      ansible.builtin.command: tailscale up --advertise-exit-node
+      async: 900
+      poll: 0
+      when: ts_check.rc != 0
+
+    - name: Get the Tailscale login URL
+      ansible.builtin.shell: |
+        tailscale status 2>&1 | grep -o 'https://login.tailscale.com/[^ ]*' | head -n1
+      register: ts_url
+      until: ts_url.stdout != ""
+      retries: 15
+      delay: 2
+      changed_when: false
+      when: ts_check.rc != 0
+
+    - name: Sign in to Tailscale in your browser
+      ansible.builtin.pause:
+        prompt: |
+
+          Open this URL, sign in, then press Enter here to continue:
+          {{ ts_url.stdout }}
+      when: ts_check.rc != 0
+
+    - name: Wait until Tailscale reports it is connected
+      ansible.builtin.shell: |
+        tailscale status --json | grep -q '"BackendState": "Running"'
+      register: ts_wait
+      until: ts_wait.rc == 0
+      retries: 30
+      delay: 5
+      changed_when: false
+      when: ts_check.rc != 0
+
+    - name: Advertise as an exit node
+      ansible.builtin.command: tailscale set --advertise-exit-node
+      changed_when: false
+
+    # ---------- SSH hardening ----------
+    - name: Check that an SSH key is installed
+      ansible.builtin.stat:
+        path: "/home/{{ ansible_user }}/.ssh/authorized_keys"
+      register: ak
+
+    - name: Disable SSH password logins and root login
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-hardening.conf
+        content: |
+          PasswordAuthentication no
+          PermitRootLogin no
+        mode: "0644"
+        validate: sshd -t -f %s
+      when: ak.stat.exists and ak.stat.size > 0
+      notify: Reload ssh
+
+    # ---------- Firewall ----------
+    - name: Allow everything from the home network
+      community.general.ufw:
+        rule: allow
+        from_ip: "{{ lan_subnet }}"
+
+    - name: Allow traffic arriving over Tailscale
+      community.general.ufw:
+        rule: allow
+        interface: tailscale0
+        direction: in
+
+    - name: Allow exit-node traffic to be routed
+      community.general.ufw:
+        rule: allow
+        route: true
+        interface_in: tailscale0
+
+    - name: Deny all other incoming traffic
+      community.general.ufw:
+        default: deny
+        direction: incoming
+
+    - name: Enable the firewall
+      community.general.ufw:
+        state: enabled
+
+    # ---------- Automatic security updates ----------
+    - name: Enable automatic security updates
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+        mode: "0644"
+
   handlers:
     - name: Restart unbound
       ansible.builtin.service:
         name: unbound
         state: restarted
         enabled: true
+
+    - name: Reload sysctl
+      ansible.builtin.command: sysctl --system
+
+    - name: Reload ssh
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded

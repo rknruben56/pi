@@ -1,3 +1,9 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"     # keeps logs from filling the SD card
+    max-file: "3"
+
 services:
   homeassistant:
     image: ghcr.io/home-assistant/home-assistant:stable
@@ -6,9 +12,9 @@ services:
     volumes:
       - ./homeassistant:/config
       - /etc/localtime:/etc/localtime:ro
-      - /run/dbus:/run/dbus:ro      # optional: Pi Bluetooth
     environment:
       TZ: America/Chicago
+    logging: *default-logging
     restart: unless-stopped
 
   pihole:
@@ -24,11 +30,13 @@ services:
     cap_add:
       - SYS_NICE
       # - NET_ADMIN                 # only if Pi-hole is your DHCP server
+    logging: *default-logging
     restart: unless-stopped
 
   speech-to-phrase:
     image: rhasspy/wyoming-speech-to-phrase
     container_name: speech-to-phrase
+    network_mode: host              # so it can reach Home Assistant on localhost
     command: >
       --hass-websocket-uri ws://127.0.0.1:8123/api/websocket
       --hass-token ${HA_TOKEN}
@@ -38,6 +46,7 @@ services:
       - ./stp/train:/train
     ports:
       - "10300:10300"
+    logging: *default-logging
     restart: unless-stopped
 
   piper:
@@ -48,4 +57,7 @@ services:
       - ./piper:/data
     ports:
       - "10200:10200"
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
